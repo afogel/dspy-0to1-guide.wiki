@@ -1,6 +1,3 @@
-# A Step-by-Step Guide to Mastering DSPy 3.0: From Workflow Decomposition to Production Optimization
-
-
 ## Introduction: The Shift from Prompting to Programming
 
 The landscape of Large Language Model (LLM) application development is undergoing a significant transformation. The initial era, characterized by manual prompt engineering, was often a brittle and time-consuming process. Developers found themselves entangled in a cycle of trial-and-error, crafting intricate prompts that were tightly coupled to specific models and prone to breaking with the slightest change. This approach, while accessible, lacked the systematic rigor and reliability required for building robust, production-grade AI systems.
@@ -364,3 +361,526 @@ The future of AI is not about crafting the perfect prompt; it is about building 
 2.  **DSPy GitHub Repository:** [https://github.com/stanfordnlp/dspy](https://github.com/stanfordnlp/dspy)
 3.  **DSPy 3.0 — and DSPy at Databricks (YouTube):** [https://www.youtube.com/watch?v=grIuzesOwwU](https://www.youtube.com/watch?v=grIuzesOwwU)
 4.  **haasonsaas/dspy-0to1-guide (GitHub):** [https://github.com/haasonsaas/dspy-0to1-guide](https://github.com/haasonsaas/dspy-0to1-guide)
+5.  **GEPA Hands-On Reranker (Weaviate):** [https://github.com/weaviate/recipes/blob/main/integrations/llm-agent-frameworks/dspy/GEPA-Hands-On-Reranker.ipynb](https://github.com/weaviate/recipes/blob/main/integrations/llm-agent-frameworks/dspy/GEPA-Hands-On-Reranker.ipynb)
+6.  **Context Engineering Deep Dive (ai-that-works):** [https://github.com/ai-that-works/ai-that-works/tree/main/2025-07-08-context-engineering](https://github.com/ai-that-works/ai-that-works/tree/main/2025-07-08-context-engineering)
+
+
+
+## Chapter 6: Advanced Optimization with GEPA
+
+The GEPA (Generative Evolutionary Prompt Adaptation) optimizer represents one of the most sophisticated optimization techniques available in DSPy. Unlike traditional optimizers that focus primarily on few-shot example selection, GEPA introduces several groundbreaking innovations that make it particularly effective for complex reasoning tasks and scenarios requiring nuanced prompt evolution.
+
+### Understanding GEPA's Innovations
+
+GEPA introduces three key innovations that set it apart from other DSPy optimizers:
+
+**Reflective Prompt Mutation:** GEPA doesn't just randomly modify prompts; it systematically evolves them through a reflective process. The optimizer analyzes what works and what doesn't, then generates targeted mutations that address specific weaknesses in the current prompt formulation.
+
+**System-Aware Prompt Optimization:** Rather than optimizing prompts in isolation, GEPA considers the entire system context. This holistic approach ensures that prompt improvements don't inadvertently break other parts of the workflow.
+
+**Pareto-Optimal Candidate Selection:** GEPA can balance multiple objectives simultaneously, finding solutions that represent the best trade-offs between competing goals such as accuracy, efficiency, and robustness.
+
+### When to Use GEPA
+
+GEPA is particularly well-suited for several specific scenarios:
+
+**Complex Reasoning Tasks:** When your application requires sophisticated reasoning that goes beyond simple pattern matching, GEPA's reflective approach can discover prompt formulations that guide the LLM through more effective reasoning processes.
+
+**Multi-Objective Optimization:** If you need to balance multiple competing objectives—such as accuracy versus response time, or precision versus recall—GEPA's Pareto-optimal selection can find the best trade-offs.
+
+**Reranking and Selection Tasks:** GEPA has shown exceptional performance in tasks that require comparing and ranking multiple options, such as document reranking or candidate selection.
+
+**Natural Language Feedback Integration:** When traditional metrics fall short and you need to incorporate more nuanced, natural language feedback into your optimization process, GEPA provides the flexibility to work with complex evaluation criteria.
+
+### Implementing GEPA: A Practical Example
+
+Let's walk through a practical implementation of GEPA for a document reranking task, based on insights from the Weaviate notebook:
+
+```python
+import dspy
+from dspy.teleprompt import GEPA
+
+class BestMatchRanker(dspy.Signature):
+    """Identify the single most relevant passage to the query.
+    
+    Your task is to analyze ALL passages simultaneously and identify the one passage
+    that is most relevant for answering the query.
+    
+    Instructions:
+    1. Read the query carefully and understand the information need
+    2. Evaluate each passage for:
+       - Direct relevance to answering the query
+       - Factual accuracy and completeness
+       - Information quality and clarity
+    3. Compare passages against each other (not just individually)
+    4. Return the ID of the single most relevant passage
+    
+    CRITICAL: You must return exactly 1 passage ID - the best match.
+    """
+    
+    query: str = dspy.InputField(
+        desc="The user's question or information need"
+    )
+    search_results: list[SearchResult] = dspy.InputField(
+        desc="List of passages to analyze. Each contains: id, content"
+    )
+    best_match_id: int = dspy.OutputField(
+        desc="The ID of the single most relevant passage. Must match an ID from search_results."
+    )
+
+class BestMatchReranker(dspy.Module):
+    def __init__(self, verbose: bool = False):
+        super().__init__()
+        self.verbose = verbose
+        self.reranker = dspy.ChainOfThought(BestMatchRanker)
+    
+    def forward(self, question: str, candidates: list[SearchResult]):
+        # Perform reranking
+        rerank_pred = self.reranker(
+            query=question,
+            search_results=candidates,
+        )
+        
+        # Find the best match result based on the returned ID
+        best_match_result = None
+        for candidate in candidates:
+            if candidate.id == rerank_pred.best_match_id:
+                best_match_result = candidate
+                break
+        
+        reranked_sources = [best_match_result] if best_match_result else []
+        
+        return DSPyAgentRAGResponse(
+            final_answer="",
+            sources=reranked_sources,
+            searches=[question],
+            aggregations=None,
+            usage=None,
+        )
+```
+
+### Natural Language Feedback Metrics
+
+One of GEPA's strengths is its ability to work with sophisticated evaluation criteria. Here's how to implement a natural language feedback metric:
+
+```python
+def natural_language_feedback_metric(gold, pred, trace=None):
+    """Use natural language feedback to evaluate reranking quality."""
+    
+    # Check if the predicted best match is in the gold standard
+    if hasattr(gold, 'relevant_ids') and hasattr(pred, 'best_match_id'):
+        if pred.best_match_id in gold.relevant_ids:
+            return 1.0
+        else:
+            return 0.0
+    
+    # Fallback to content-based evaluation
+    if hasattr(gold, 'expected_content') and hasattr(pred, 'sources'):
+        if pred.sources and len(pred.sources) > 0:
+            predicted_content = pred.sources[0].content
+            # Use semantic similarity or keyword matching
+            return semantic_similarity(gold.expected_content, predicted_content)
+    
+    return 0.0
+```
+
+### GEPA Optimization Workflow
+
+The GEPA optimization process follows a structured workflow:
+
+```python
+from dspy.teleprompt import GEPA
+
+# Initialize GEPA optimizer
+gepa_optimizer = GEPA(
+    metric=natural_language_feedback_metric,
+    breadth=10,  # Number of prompt variations to explore
+    depth=3,     # Number of optimization iterations
+    init_temperature=1.4,  # Initial exploration temperature
+    verbose=True
+)
+
+# Compile the program
+optimized_reranker = gepa_optimizer.compile(
+    student=reranker,
+    trainset=train_examples,
+    valset=val_examples
+)
+
+# Evaluate the results
+evaluate = dspy.Evaluate(devset=test_examples, metric=natural_language_feedback_metric)
+baseline_score = evaluate(reranker)
+optimized_score = evaluate(optimized_reranker)
+
+print(f"Baseline score: {baseline_score}")
+print(f"Optimized score: {optimized_score}")
+print(f"Improvement: {(optimized_score - baseline_score) / baseline_score * 100:.1f}%")
+```
+
+### Performance Expectations and Best Practices
+
+Based on real-world implementations, GEPA can deliver substantial performance improvements. In the Weaviate example, GEPA achieved a 32% to 45% improvement in Recall@1 with just 500 metric calls running in approximately 1.5 hours. The researchers noted that larger gains are likely possible with longer optimization runs, as indicated by Pareto frontier analysis.
+
+**Best Practices for GEPA:**
+
+**Start with Clear Signatures:** GEPA works best when you provide detailed, well-structured signatures. The quality of your signature directly impacts the optimizer's ability to find effective improvements.
+
+**Use Appropriate Dataset Sizes:** While GEPA can work with smaller datasets, it performs best with at least 100-200 examples for training and validation.
+
+**Allow Sufficient Optimization Time:** GEPA's reflective approach requires more computational resources than simpler optimizers, but the results justify the investment.
+
+**Monitor the Pareto Frontier:** When optimizing for multiple objectives, pay attention to the Pareto frontier to understand the trade-offs between different goals.
+
+**Validate on Held-Out Data:** Always test your GEPA-optimized programs on completely separate test data to ensure the improvements generalize.
+
+GEPA represents the cutting edge of automated prompt optimization, offering capabilities that go far beyond traditional few-shot learning approaches. By incorporating reflective mutation, system-aware optimization, and Pareto-optimal selection, GEPA enables you to build AI applications that can achieve performance levels that would be extremely difficult to reach through manual prompt engineering.
+
+
+## Chapter 7: Advanced Context Engineering Strategies
+
+Context engineering represents a fundamental shift in how we think about building LLM applications. Rather than viewing prompts, retrieval, memory, and agent history as separate components, advanced context engineering treats them as a unified system for assembling the optimal set of tokens that will be fed to the language model. This chapter explores sophisticated context engineering strategies that can dramatically improve the performance and reliability of your DSPy applications.
+
+### The Unified Context Engineering Paradigm
+
+The core insight of advanced context engineering is that everything is context. Whether you're crafting a prompt, retrieving documents, accessing memory, or maintaining conversation history, you're fundamentally engaged in the same task: assembling the right information in the right format to maximize the quality of the LLM's output.
+
+This paradigm shift has profound implications for how we design DSPy workflows. Instead of optimizing each component in isolation, we optimize the entire context assembly process as a unified system. This holistic approach often leads to breakthrough improvements that would be impossible to achieve through traditional prompt engineering alone.
+
+### Memory as an Engineered Lossy Process
+
+One of the most important insights from advanced context engineering is that effective memory is not about remembering everything—it's about forgetting strategically. Memory should be viewed as an engineered, lossy process designed to retain the most relevant information for your specific use case while discarding information that would clutter the context or confuse the model.
+
+**Decaying Resolution Memory (DRM) Pattern:**
+
+The Decaying Resolution Memory pattern provides a systematic approach to managing information over time. Instead of treating all memories as equally important, DRM implements a temporal decay function that gradually reduces the resolution and prominence of older information while maintaining high-resolution access to recent and frequently accessed memories.
+
+```python
+class DecayingResolutionMemory:
+    def __init__(self, decay_rate=0.1, summarization_threshold=10):
+        self.memories = []
+        self.decay_rate = decay_rate
+        self.summarization_threshold = summarization_threshold
+        self.summarizer = dspy.ChainOfThought(
+            "existing_summary, new_memories -> updated_summary, key_insights"
+        )
+    
+    def add_memory(self, memory, importance=1.0):
+        """Add a new memory with initial importance score."""
+        self.memories.append({
+            'content': memory,
+            'importance': importance,
+            'timestamp': datetime.now(),
+            'access_count': 0
+        })
+        self._decay_memories()
+        self._consolidate_if_needed()
+    
+    def _decay_memories(self):
+        """Apply temporal decay to all memories."""
+        current_time = datetime.now()
+        for memory in self.memories:
+            age_hours = (current_time - memory['timestamp']).total_seconds() / 3600
+            memory['importance'] *= math.exp(-self.decay_rate * age_hours)
+    
+    def _consolidate_if_needed(self):
+        """Consolidate low-importance memories into summaries."""
+        if len(self.memories) > self.summarization_threshold:
+            low_importance = [m for m in self.memories if m['importance'] < 0.1]
+            if low_importance:
+                summary = self._create_summary(low_importance)
+                self.memories = [m for m in self.memories if m['importance'] >= 0.1]
+                self.memories.append({
+                    'content': summary,
+                    'importance': 0.5,
+                    'timestamp': datetime.now(),
+                    'access_count': 0,
+                    'type': 'summary'
+                })
+    
+    def get_relevant_context(self, query, max_tokens=2000):
+        """Retrieve the most relevant memories for a given query."""
+        # Score memories based on relevance and importance
+        scored_memories = []
+        for memory in self.memories:
+            relevance = self._calculate_relevance(query, memory['content'])
+            score = relevance * memory['importance']
+            scored_memories.append((score, memory))
+        
+        # Sort by score and select top memories within token budget
+        scored_memories.sort(reverse=True)
+        selected_memories = []
+        token_count = 0
+        
+        for score, memory in scored_memories:
+            memory_tokens = len(memory['content'].split())
+            if token_count + memory_tokens <= max_tokens:
+                selected_memories.append(memory['content'])
+                token_count += memory_tokens
+                memory['access_count'] += 1  # Boost importance through access
+            else:
+                break
+        
+        return selected_memories
+```
+
+### Tool-Based State Management
+
+Advanced context engineering advocates for offloading memory and state to sandboxed, stateful tools rather than stuffing all information into prompts. This approach offers several significant advantages: it makes the agent's task more intuitive by mirroring human workflows, improves security through sandboxing, and dramatically reduces prompt size and complexity.
+
+**Semantic Tool Design Pattern:**
+
+Instead of providing generic tools like `retrieve_memory()`, create semantically meaningful, human-like tools that mirror how people actually work:
+
+```python
+class SemanticToolSuite:
+    def __init__(self, user_id):
+        self.user_id = user_id
+        self.calendar = UserCalendar(user_id)
+        self.inbox = UserInbox(user_id)
+        self.notepad = UserNotepad(user_id)
+        self.contacts = UserContacts(user_id)
+    
+    def check_calendar(self, date_range=None):
+        """Check calendar for appointments and events."""
+        if date_range is None:
+            date_range = (datetime.now(), datetime.now() + timedelta(days=7))
+        return self.calendar.get_events(date_range)
+    
+    def search_inbox(self, keywords, limit=10):
+        """Search email inbox for relevant messages."""
+        return self.inbox.search(keywords, limit=limit)
+    
+    def review_notes(self, topic=None):
+        """Review notes, optionally filtered by topic."""
+        return self.notepad.get_notes(topic=topic)
+    
+    def lookup_contacts(self, name_pattern):
+        """Find contacts matching a name pattern."""
+        return self.contacts.search(name_pattern)
+    
+    def add_note(self, content, tags=None):
+        """Add a new note with optional tags."""
+        return self.notepad.add_note(content, tags=tags)
+
+class ToolAwareAgent(dspy.Module):
+    def __init__(self, user_id):
+        super().__init__()
+        self.tools = SemanticToolSuite(user_id)
+        self.agent = dspy.ReAct(
+            "user_query -> response",
+            tools=[
+                self.tools.check_calendar,
+                self.tools.search_inbox,
+                self.tools.review_notes,
+                self.tools.lookup_contacts,
+                self.tools.add_note
+            ]
+        )
+    
+    def forward(self, user_query):
+        return self.agent(user_query=user_query)
+```
+
+### Deterministic Context Injection
+
+One of the most powerful techniques in advanced context engineering is deterministic context injection. For information that you know the agent will always need—such as the current date, user profile, or system state—fetch this information deterministically and inject it into the context rather than relying on the agent to ask for it every time.
+
+```python
+class ContextAwareModule(dspy.Module):
+    def __init__(self, user_id):
+        super().__init__()
+        self.user_id = user_id
+        self.core_task = dspy.ChainOfThought(
+            "system_context, user_context, query -> response, context_updates"
+        )
+    
+    def forward(self, query):
+        # Deterministically inject known context
+        system_context = self._build_system_context()
+        user_context = self._build_user_context()
+        
+        result = self.core_task(
+            system_context=system_context,
+            user_context=user_context,
+            query=query
+        )
+        
+        # Update context based on the interaction
+        self._update_context(result.context_updates)
+        
+        return result
+    
+    def _build_system_context(self):
+        """Build deterministic system context."""
+        return {
+            "current_datetime": datetime.now().isoformat(),
+            "system_capabilities": self._get_available_capabilities(),
+            "session_id": self._get_session_id(),
+            "conversation_turn": self._get_turn_number()
+        }
+    
+    def _build_user_context(self):
+        """Build user-specific context."""
+        return {
+            "user_profile": self._get_user_profile(),
+            "preferences": self._get_user_preferences(),
+            "recent_activity": self._get_recent_activity(),
+            "relevant_history": self._get_relevant_history()
+        }
+```
+
+### Contextual Summarization Strategy
+
+When updating memory or context, provide the model with existing context so it can understand what is "notable" in new information relative to the entire history. This contextual awareness dramatically improves the quality of summaries and updates.
+
+```python
+class ContextualSummarizer(dspy.Module):
+    def __init__(self):
+        super().__init__()
+        self.summarize = dspy.ChainOfThought(
+            """existing_context, new_information -> updated_summary, notable_changes, importance_score
+            
+            Given the existing context and new information, create an updated summary that:
+            1. Preserves important information from the existing context
+            2. Integrates new information appropriately
+            3. Identifies what is truly notable or surprising in the new information
+            4. Assigns an importance score to help with future prioritization
+            """
+        )
+    
+    def forward(self, existing_context, new_information):
+        result = self.summarize(
+            existing_context=existing_context,
+            new_information=new_information
+        )
+        
+        return {
+            'updated_summary': result.updated_summary,
+            'notable_changes': result.notable_changes,
+            'importance_score': float(result.importance_score)
+        }
+```
+
+### Hierarchical Context Architecture
+
+For complex applications, implement a hierarchical context structure that organizes information by scope and priority:
+
+```python
+class HierarchicalContext:
+    def __init__(self, user_id):
+        self.user_id = user_id
+        self.immediate = {}      # Current conversation turn
+        self.session = {}        # Current session state
+        self.personal = {}       # User-specific long-term memory
+        self.global = {}         # System-wide knowledge
+        
+    def assemble_context(self, query, priority_levels=None, token_budget=4000):
+        """Assemble context based on priority and token budget."""
+        if priority_levels is None:
+            priority_levels = ['immediate', 'session', 'personal', 'global']
+        
+        assembled_context = {}
+        token_count = 0
+        
+        for level in priority_levels:
+            level_context = getattr(self, level)
+            level_tokens = self._estimate_tokens(level_context)
+            
+            if token_count + level_tokens <= token_budget:
+                assembled_context[level] = level_context
+                token_count += level_tokens
+            else:
+                # Partial inclusion based on relevance
+                relevant_subset = self._select_relevant_subset(
+                    level_context, query, token_budget - token_count
+                )
+                if relevant_subset:
+                    assembled_context[level] = relevant_subset
+                break
+        
+        return assembled_context
+    
+    def update_context(self, level, updates):
+        """Update context at a specific level."""
+        if level in ['immediate', 'session', 'personal', 'global']:
+            getattr(self, level).update(updates)
+            
+            # Promote important immediate context to session level
+            if level == 'immediate':
+                self._promote_important_context()
+    
+    def _promote_important_context(self):
+        """Promote important immediate context to session level."""
+        for key, value in self.immediate.items():
+            if self._is_session_worthy(key, value):
+                self.session[key] = value
+```
+
+### Complexity Offloading Pattern
+
+A crucial principle of advanced context engineering is to avoid solving complex, deterministic problems within prompts. Handle computational logic in your application code and provide the model with clean, normalized inputs.
+
+```python
+class ComplexityOffloadingModule(dspy.Module):
+    def __init__(self):
+        super().__init__()
+        self.reasoning_task = dspy.ChainOfThought(
+            "normalized_data, user_query -> analysis, recommendations"
+        )
+    
+    def forward(self, raw_data, user_query):
+        # Handle complex preprocessing in Python
+        normalized_data = self._normalize_data(raw_data)
+        processed_query = self._preprocess_query(user_query)
+        
+        # Let the LLM focus on reasoning, not computation
+        return self.reasoning_task(
+            normalized_data=normalized_data,
+            user_query=processed_query
+        )
+    
+    def _normalize_data(self, raw_data):
+        """Handle complex data transformations in Python."""
+        # Timezone conversions
+        # Unit conversions  
+        # Data validation
+        # Format standardization
+        return processed_data
+    
+    def _preprocess_query(self, query):
+        """Preprocess query to extract structured information."""
+        # Entity extraction
+        # Intent classification
+        # Parameter normalization
+        return structured_query
+```
+
+### Context Quality Metrics
+
+To ensure your context engineering efforts are effective, implement metrics to measure context quality:
+
+```python
+def evaluate_context_quality(context, query, response):
+    """Evaluate the quality of assembled context."""
+    metrics = {}
+    
+    # Relevance: How well does context match query intent?
+    metrics['relevance'] = calculate_semantic_similarity(context, query)
+    
+    # Completeness: Is all necessary information present?
+    metrics['completeness'] = assess_information_completeness(context, query)
+    
+    # Efficiency: Token usage vs. information density
+    metrics['efficiency'] = calculate_information_density(context)
+    
+    # Freshness: Recency and accuracy of contextual information
+    metrics['freshness'] = assess_information_freshness(context)
+    
+    # Coherence: How well does context flow together?
+    metrics['coherence'] = measure_context_coherence(context)
+    
+    return metrics
+```
+
+By implementing these advanced context engineering strategies, you can build DSPy applications that go far beyond simple prompt optimization. These techniques enable you to create truly intelligent systems that can maintain coherent, long-term interactions while efficiently managing complex information landscapes. The key is to think systematically about how information flows through your application and to optimize the entire context assembly process as a unified system.
+
